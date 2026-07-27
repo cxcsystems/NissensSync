@@ -95,6 +95,20 @@ public class SyncStateService : ISyncStateService
         await db.SaveChangesAsync(ct);
     }
 
+    public async Task RemoveItemAsync(string partNumber, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var existing = await db.SyncedItems
+            .FirstOrDefaultAsync(x => x.PartNumber == partNumber, ct);
+
+        if (existing is not null)
+        {
+            db.SyncedItems.Remove(existing);
+            await db.SaveChangesAsync(ct);
+            _logger.LogInformation("Artículo {PartNumber} eliminado de SyncedItems (stock=0).", partNumber);
+        }
+    }
+
     public async Task ClearAllAsync(CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);

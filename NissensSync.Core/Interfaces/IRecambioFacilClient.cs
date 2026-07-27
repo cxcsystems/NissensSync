@@ -9,5 +9,6 @@ public interface IRecambioFacilClient
     Task<bool> ExistsAsync(string partNumber, CancellationToken ct = default);
     Task<bool> InsertItemAsync(RfStockItem item, CancellationToken ct = default);
     Task<bool> UpdateItemAsync(RfStockItem item, CancellationToken ct = default);
+    Task<bool> DeleteItemAsync(string partNumber, CancellationToken ct = default);
     Task<int> ResolverIdMarcaAsync(CancellationToken ct = default);
 }

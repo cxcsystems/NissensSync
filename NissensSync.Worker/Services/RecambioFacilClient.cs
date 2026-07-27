@@ -89,6 +89,27 @@ public class RecambioFacilClient : IRecambioFacilClient
         return false;
     }
 
+    public async Task<bool> DeleteItemAsync(string partNumber, CancellationToken ct = default)
+    {
+        var response = await _http.DeleteAsync(
+            $"/IAM/{partNumber}?idcliente={IdCliente}", ct);
+
+        if (response.IsSuccessStatusCode)
+            return true;
+
+        // Si ya no existe en RF, consideramos la baja como éxito (objetivo cumplido)
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            _logger.LogInformation("DELETE /IAM/{PartNumber}: ya no existía en RF (404)", partNumber);
+            return true;
+        }
+
+        var body = await response.Content.ReadAsStringAsync(ct);
+        _logger.LogError("DELETE /IAM/{PartNumber}: HTTP {Code} — {Body}",
+            partNumber, (int)response.StatusCode, body);
+        return false;
+    }
+
     public async Task<RfApiResponse> UploadStockAsync(
         IEnumerable<RfStockItem> items,
         CancellationToken ct = default)

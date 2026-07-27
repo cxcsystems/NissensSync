@@ -15,6 +15,7 @@ public class StockSyncWorker : BackgroundService
     private readonly IStockMapperService _mapper;
     private readonly IRecambioFacilClient _rfClient;
     private readonly ISyncStateService _stateService;
+    private readonly EmailNotificationService _emailService;
     private readonly NissensFtpConfig _ftpConfig;
     private readonly ILogger<StockSyncWorker> _logger;
 
@@ -24,6 +25,7 @@ public class StockSyncWorker : BackgroundService
         IStockMapperService mapper,
         IRecambioFacilClient rfClient,
         ISyncStateService stateService,
+        EmailNotificationService emailService,
         IOptions<NissensFtpConfig> ftpConfig,
         ILogger<StockSyncWorker> logger)
     {
@@ -32,6 +34,7 @@ public class StockSyncWorker : BackgroundService
         _mapper = mapper;
         _rfClient = rfClient;
         _stateService = stateService;
+        _emailService = emailService;
         _ftpConfig = ftpConfig.Value;
         _logger = logger;
     }
@@ -60,6 +63,8 @@ public class StockSyncWorker : BackgroundService
     {
         _logger.LogInformation("====== INICIO SYNC {Time} ======", DateTime.UtcNow.ToString("s"));
         var state = new SyncState { ExecutedAt = DateTime.UtcNow };
+        var totalSent = 0;
+        var totalDeleted = 0;
 
         try
         {
@@ -98,7 +103,7 @@ public class StockSyncWorker : BackgroundService
                     var newHash = SyncStateService.ComputeItemHash(r.PartNumber, r.Stock, r.GrossPrice);
                     return !localHashes.TryGetValue(r.PartNumber, out var oldHash) || oldHash != newHash;
                 })
-                //.Take(2000) // PRUEBA: quitar en producción
+                //.Take(200) // PRUEBA: quitar en producción
                 .ToList();
 
             _logger.LogInformation("Artículos a procesar: {Count} de {Total}",
@@ -124,32 +129,53 @@ public class StockSyncWorker : BackgroundService
 
             _logger.LogInformation("IdMarca resuelto: {IdMarca}", idMarca);
 
-            // 9. Sincronizar con RecambioFácil y actualizar hashes locales
-            var totalSent = 0;
+            // 9. Sincronizar con RecambioFácil y actualizar hashes/tabla local
             var totalErrors = new List<string>();
 
             foreach (var (record, item) in toProcess.Zip(rfItems))
             {
                 try
                 {
-                    var exists = await _rfClient.ExistsAsync(item.Referencia, ct);
-                    var ok = exists
-                        ? await _rfClient.UpdateItemAsync(item, ct)
-                        : await _rfClient.InsertItemAsync(item, ct);
-
-                    if (ok)
+                    if (record.Stock <= 0)
                     {
-                        totalSent++;
-                        var newHash = SyncStateService.ComputeItemHash(
-                            record.PartNumber, record.Stock, record.GrossPrice);
-                        await _stateService.UpsertItemAsync(record.PartNumber, newHash, ct);
+                        var deleted = await _rfClient.DeleteItemAsync(item.Referencia, ct);
 
-                        if (totalSent % 100 == 0)
-                            _logger.LogInformation("Progreso: {Sent}/{Total}", totalSent, toProcess.Count);
+                        if (deleted)
+                        {
+                            await _stateService.RemoveItemAsync(record.PartNumber, ct);
+                            totalDeleted++;
+
+                            if ((totalSent + totalDeleted) % 100 == 0)
+                                _logger.LogInformation("Progreso: {Sent} sync / {Deleted} bajas de {Total}",
+                                    totalSent, totalDeleted, toProcess.Count);
+                        }
+                        else
+                        {
+                            totalErrors.Add($"Art. {item.Referencia}: fallo en DELETE (stock=0)");
+                        }
                     }
                     else
                     {
-                        totalErrors.Add($"Art. {item.Referencia}: fallo en {(exists ? "PUT" : "POST")}");
+                        var exists = await _rfClient.ExistsAsync(item.Referencia, ct);
+                        var ok = exists
+                            ? await _rfClient.UpdateItemAsync(item, ct)
+                            : await _rfClient.InsertItemAsync(item, ct);
+
+                        if (ok)
+                        {
+                            totalSent++;
+                            var newHash = SyncStateService.ComputeItemHash(
+                                record.PartNumber, record.Stock, record.GrossPrice);
+                            await _stateService.UpsertItemAsync(record.PartNumber, newHash, ct);
+
+                            if ((totalSent + totalDeleted) % 100 == 0)
+                                _logger.LogInformation("Progreso: {Sent} sync / {Deleted} bajas de {Total}",
+                                    totalSent, totalDeleted, toProcess.Count);
+                        }
+                        else
+                        {
+                            totalErrors.Add($"Art. {item.Referencia}: fallo en {(exists ? "PUT" : "POST")}");
+                        }
                     }
 
                     await Task.Delay(100, ct);
@@ -162,14 +188,15 @@ public class StockSyncWorker : BackgroundService
             }
 
             state.Success = !totalErrors.Any();
-            state.ItemsSynced = totalSent;
+            state.ItemsSynced = totalSent + totalDeleted;
             state.FileHash = ComputeQuickHash(records);
             state.ErrorMessage = totalErrors.Any()
                 ? string.Join(" | ", totalErrors.Take(5))
                 : null;
 
             if (state.Success)
-                _logger.LogInformation("Sync completado: {Items} artículos enviados", totalSent);
+                _logger.LogInformation("Sync completado: {Items} altas/modificaciones, {Deleted} bajas por stock=0",
+                    totalSent, totalDeleted);
             else
                 _logger.LogWarning("Sync con errores: {Count} errores", totalErrors.Count);
         }
@@ -182,6 +209,7 @@ public class StockSyncWorker : BackgroundService
         finally
         {
             await _stateService.SaveResultAsync(state, ct);
+            await _emailService.SendSyncSummaryAsync(state, totalSent, totalDeleted, ct);
             _logger.LogInformation("====== FIN SYNC ======");
         }
     }

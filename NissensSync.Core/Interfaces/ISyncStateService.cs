@@ -12,6 +12,7 @@ public interface ISyncStateService
     // Tracking por artículo individual
     Task<Dictionary<string, string>> GetAllHashesAsync(CancellationToken ct = default);
     Task UpsertItemAsync(string partNumber, string hash, CancellationToken ct = default);
+    Task RemoveItemAsync(string partNumber, CancellationToken ct = default);
 
-    Task ClearAllAsync(CancellationToken ct = default); 
+    Task ClearAllAsync(CancellationToken ct = default);
 }

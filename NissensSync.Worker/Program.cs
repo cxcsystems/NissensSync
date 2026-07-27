@@ -39,6 +39,7 @@ builder.Services.AddTransient<IFtpService, FtpService>();
 builder.Services.AddTransient<ICsvParserService, CsvParserService>();
 builder.Services.AddTransient<IStockMapperService, StockMapperService>();
 builder.Services.AddTransient<ISyncStateService, SyncStateService>();
+builder.Services.AddSingleton<EmailNotificationService>();
 
 // ─── HttpClient con reintentos (Polly) ───────────────────────────
 builder.Services
